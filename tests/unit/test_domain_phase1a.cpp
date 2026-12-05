@@ -119,6 +119,35 @@ TEST(PriceInTicksTest, ConversionFromDouble) {
     EXPECT_THROW((void)PriceInTicks::from_double(5000.0, std::numeric_limits<double>::quiet_NaN()), std::invalid_argument);
 }
 
+TEST(PriceInTicksTest, FromDoubleBoundaryHardening) {
+    const double upper_exclusive = std::ldexp(1.0, 63);
+    const double lower_inclusive = -std::ldexp(1.0, 63);
+
+    // Exactly representable lower boundary (-2^63 == INT64_MIN)
+    PriceInTicks p_min = PriceInTicks::from_double(lower_inclusive, 1.0);
+    EXPECT_EQ(p_min.ticks(), std::numeric_limits<int64_t>::min());
+
+    // Positive exclusive upper boundary (2^63) must be rejected before int64_t cast
+    EXPECT_THROW((void)PriceInTicks::from_double(upper_exclusive, 1.0), std::overflow_error);
+
+    // Value immediately below positive upper boundary (2^63 - 1024)
+    const double just_below_upper = std::nextafter(upper_exclusive, 0.0);
+    PriceInTicks p_max_rep = PriceInTicks::from_double(just_below_upper, 1.0);
+    EXPECT_EQ(p_max_rep.ticks(), static_cast<int64_t>(just_below_upper));
+
+    // Value immediately above lower boundary (-2^63 + 1024)
+    const double just_above_lower = std::nextafter(lower_inclusive, 0.0);
+    PriceInTicks p_min_above = PriceInTicks::from_double(just_above_lower, 1.0);
+    EXPECT_EQ(p_min_above.ticks(), static_cast<int64_t>(just_above_lower));
+
+    // Value below lower boundary
+    const double below_lower = std::nextafter(lower_inclusive, -std::numeric_limits<double>::infinity());
+    EXPECT_THROW((void)PriceInTicks::from_double(below_lower, 1.0), std::overflow_error);
+
+    // Quotient overflowing to +Inf
+    EXPECT_THROW((void)PriceInTicks::from_double(1e308, 1e-10), std::overflow_error);
+}
+
 TEST(PriceInTicksTest, ArithmeticAndOverflowProtection) {
     PriceInTicks p1(100);
     PriceInTicks p2(50);
@@ -571,4 +600,41 @@ TEST(OrderTest, InvalidReductionsAndIncreases) {
     EXPECT_THROW(order.record_quantity_increase(Quantity(15), 3), std::invalid_argument);
     EXPECT_THROW(order.update_price(PriceInTicks(20004), 4), std::invalid_argument);
     EXPECT_THROW(order.cancel(), std::invalid_argument);
+}
+
+TEST(OrderTest, LifetimeSubmittedQuantityOverflowHardening) {
+    constexpr uint32_t kMaxQty = std::numeric_limits<uint32_t>::max();
+
+    // 1. Order with original quantity close to UINT32_MAX
+    Order exact_order(OrderId(201), Side::Buy, PriceInTicks(1000), Quantity(kMaxQty - 10), 1);
+    exact_order.record_execution(Quantity(10));
+    EXPECT_EQ(exact_order.remaining_quantity(), Quantity(kMaxQty - 20));
+
+    // 2. Increase that brings total submitted quantity exactly to UINT32_MAX
+    exact_order.record_quantity_increase(Quantity(kMaxQty - 10), 2);
+    EXPECT_EQ(exact_order.original_submitted_quantity(), Quantity(kMaxQty - 10));
+    EXPECT_EQ(exact_order.cumulative_added_quantity(), Quantity(10));
+    EXPECT_EQ(exact_order.total_submitted_quantity(), Quantity(kMaxQty));
+    EXPECT_EQ(exact_order.remaining_quantity(), Quantity(kMaxQty - 10));
+    EXPECT_TRUE(exact_order.check_quantity_invariant());
+
+    // 3. Increase that would exceed UINT32_MAX by 1
+    Order plus_one_order(OrderId(202), Side::Sell, PriceInTicks(1000), Quantity(kMaxQty - 10), 1);
+    plus_one_order.record_execution(Quantity(20));
+    // remaining = kMaxQty - 30; increasing to kMaxQty - 19 adds 11, so total = kMaxQty + 1
+    EXPECT_THROW(plus_one_order.record_quantity_increase(Quantity(kMaxQty - 19), 2), std::overflow_error);
+
+    // 4. Increase that would exceed UINT32_MAX by a larger amount
+    EXPECT_THROW(plus_one_order.record_quantity_increase(Quantity(kMaxQty), 3), std::overflow_error);
+
+    // 5. Verify rejected increases leave every relevant order field unchanged
+    EXPECT_EQ(plus_one_order.original_submitted_quantity(), Quantity(kMaxQty - 10));
+    EXPECT_EQ(plus_one_order.cumulative_added_quantity(), Quantity::zero());
+    EXPECT_EQ(plus_one_order.total_submitted_quantity(), Quantity(kMaxQty - 10));
+    EXPECT_EQ(plus_one_order.remaining_quantity(), Quantity(kMaxQty - 30));
+    EXPECT_EQ(plus_one_order.executed_quantity(), Quantity(20));
+    EXPECT_EQ(plus_one_order.reduced_quantity(), Quantity::zero());
+    EXPECT_EQ(plus_one_order.cancelled_quantity(), Quantity::zero());
+    EXPECT_EQ(plus_one_order.priority_sequence(), 1u);
+    EXPECT_TRUE(plus_one_order.check_quantity_invariant());
 }
