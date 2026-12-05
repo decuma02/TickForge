@@ -89,13 +89,19 @@ public:
         }
 
         double ticks_d = price_points / tick_size;
-        // Check overflow for int64_t conversion range
-        if (ticks_d > static_cast<double>(std::numeric_limits<int64_t>::max()) ||
-            ticks_d < static_cast<double>(std::numeric_limits<int64_t>::min())) {
+        const double kMaxInt64Exclusive = std::ldexp(1.0, 63);
+        const double kMinInt64Inclusive = -kMaxInt64Exclusive;
+
+        // Check overflow for int64_t conversion range (accounting for IEEE-754 double rounding at 2^63)
+        if (!std::isfinite(ticks_d) || ticks_d < kMinInt64Inclusive || ticks_d >= kMaxInt64Exclusive) {
             throw std::overflow_error("Floating-point price ticks exceed int64_t range");
         }
 
         double nearest = std::round(ticks_d);
+        if (nearest < kMinInt64Inclusive || nearest >= kMaxInt64Exclusive) {
+            throw std::overflow_error("Floating-point price ticks exceed int64_t range");
+        }
+
         constexpr double tolerance = 1e-7;
         if (std::abs(ticks_d - nearest) > tolerance) {
             throw std::invalid_argument("Floating-point price does not align exactly to tick grid");

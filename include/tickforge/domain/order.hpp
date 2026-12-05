@@ -203,8 +203,16 @@ public:
         }
 
         Quantity increase = new_working_qty - remaining_quantity_;
-        // Test cumulative added addition for overflow safety before mutating state
+        constexpr Quantity max_qty(std::numeric_limits<uint32_t>::max());
+
+        // Verify cumulative_added_quantity_ and total_submitted_quantity() will not overflow before mutating state
+        if (increase > max_qty - cumulative_added_quantity_) {
+            throw std::overflow_error("Cumulative added quantity exceeds uint32_t limit");
+        }
         Quantity new_added = cumulative_added_quantity_ + increase;
+        if (new_added > max_qty - original_submitted_quantity_) {
+            throw std::overflow_error("Total submitted quantity exceeds uint32_t limit");
+        }
 
         remaining_quantity_ = new_working_qty;
         cumulative_added_quantity_ = new_added;
